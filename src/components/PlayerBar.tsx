@@ -5,6 +5,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
 import { usePlayer } from "../context/PlayerContext";
 import { formatDuration } from "../utils/format";
+import StarRating from "./StarRating";
 import { Play, Pause, SkipBack, SkipForward, Volume2, Shuffle, Repeat, Repeat1, Heart, ListPlus, Zap, Gauge } from "lucide-react";
 
 export default function PlayerBar({ onExpandCurrentTrack }: { onExpandCurrentTrack?: () => void }) {
@@ -30,6 +31,7 @@ toggleRepeat,
 toggleExclusive,
 playNext,
 playPrev,
+patchTrack,
 } = usePlayer();
 const [isLiked, setIsLiked] = useState(false);
 const [showPlaylistDropdown, setShowPlaylistDropdown] = useState(false);
@@ -177,6 +179,16 @@ return (
           >
             <Heart size={16} fill={isLiked ? "currentColor" : "none"} />
           </button>
+          {currentTrack && currentTrack.id !== -1 && (
+            <StarRating
+              size={13}
+              value={currentTrack.rating ?? 0}
+              onChange={(n) => {
+                patchTrack(currentTrack.file_path, { rating: n });
+                invoke("set_track_rating", { trackId: currentTrack.id, rating: n }).catch(() => {});
+              }}
+            />
+          )}
           <div className="relative" ref={playlistDropdownRef}>
           <button
             onClick={handleAddToPlaylistClick}

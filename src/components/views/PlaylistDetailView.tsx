@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import { usePlayer } from "../../context/PlayerContext";
 import { formatDuration, hasCover } from "../../utils/format";
 import { fisherYates } from "../../utils/shuffle";
+import StarRating from "../StarRating";
 import type { Track } from "../../types";
 
 const PRESET_COLORS = [
@@ -31,7 +32,7 @@ export function PlaylistDetailView({ playlistId, playTrack, onBack }: PlaylistDe
   const [showColorPicker, setShowColorPicker] = useState(false);
   const editInputRef = useRef<HTMLInputElement>(null);
   const colorPickerRef = useRef<HTMLDivElement>(null);
-  const { isShuffle, toggleShuffle, currentTrack, repeatMode, toggleRepeat } = usePlayer();
+  const { isShuffle, toggleShuffle, currentTrack, repeatMode, toggleRepeat, patchTrack } = usePlayer();
 
   useEffect(() => {
     let cancelled = false;
@@ -259,13 +260,14 @@ export function PlaylistDetailView({ playlistId, playTrack, onBack }: PlaylistDe
         </div>
       ) : (
         <div>
-          <div className="grid grid-cols-[48px_40px_1fr_1fr_70px_40px] items-center gap-2.5 px-3 py-2 text-xs font-medium text-text-muted uppercase tracking-wider">
+          <div className="grid grid-cols-[48px_40px_1fr_1fr_70px_40px_110px] items-center gap-2.5 px-3 py-2 text-xs font-medium text-text-muted uppercase tracking-wider">
             <div />
             <div>#</div>
             <div>Title</div>
             <div>Artist</div>
             <div className="text-right">Time</div>
             <div />
+            <div className="text-center">Rating</div>
           </div>
           {tracks.map((track, idx) => {
             const active = currentTrack && track.id === currentTrack.id;
@@ -273,7 +275,7 @@ export function PlaylistDetailView({ playlistId, playTrack, onBack }: PlaylistDe
             return (
               <div
                 key={track.id}
-                className={`grid grid-cols-[48px_40px_1fr_1fr_70px_40px] items-center gap-2.5 px-3 py-2 rounded-md cursor-pointer hover:bg-white-5 transition-colors ${active ? "bg-white-5" : ""}`}
+                className={`grid grid-cols-[48px_40px_1fr_1fr_70px_40px_110px] items-center gap-2.5 px-3 py-2 rounded-md cursor-pointer hover:bg-white-5 transition-colors ${active ? "bg-white-5" : ""}`}
                 onClick={() => playTrack(track, tracks)}
               >
                 <div className="w-12">
@@ -295,6 +297,17 @@ export function PlaylistDetailView({ playlistId, playTrack, onBack }: PlaylistDe
                   >
                     <X size={14} />
                   </button>
+                </div>
+                <div className="flex justify-center">
+                  {track.id !== -1 ? (
+                    <StarRating
+                      value={track.rating ?? 0}
+                      onChange={(n) => {
+                        patchTrack(track.file_path, { rating: n });
+                        invoke("set_track_rating", { trackId: track.id, rating: n }).catch(() => {});
+                      }}
+                    />
+                  ) : null}
                 </div>
               </div>
             );

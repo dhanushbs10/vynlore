@@ -16,6 +16,7 @@ export interface Track {
   format: string;
   play_count: number;
   bitrate: number;
+  rating?: number;
 }
 
 export interface AudioDevice {

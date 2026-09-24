@@ -5,6 +5,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { ListMusic, FileUp, FileDown, Pencil } from "lucide-react";
 import { formatDuration, formatSampleRate, hasCover } from "../../utils/format";
 import { QualityBadge } from "../QualityBadge";
+import StarRating from "../StarRating";
 import type { Track } from "../../types";
 
 function transientTrack(path: string): Track {
@@ -31,7 +32,7 @@ function transientTrack(path: string): Track {
 
 export function TracksView({ tracks, onEditTrack }: { tracks: Track[]; onEditTrack?: (track: Track) => void }) {
   const [query, setQuery] = useState("");
-  const { playTrack, currentTrack, displayedTracks } = usePlayer();
+  const { playTrack, currentTrack, displayedTracks, patchTrack } = usePlayer();
 
   const handleImport = async () => {
     if (!isTauri()) return;
@@ -148,7 +149,7 @@ export function TracksView({ tracks, onEditTrack }: { tracks: Track[]; onEditTra
         </div>
       ) : (
         <div>
-          <div className="grid grid-cols-[48px_40px_1fr_1fr_1fr_70px_70px_70px] items-center gap-2.5 px-3 py-2 text-xs font-medium text-text-muted uppercase tracking-wider">
+          <div className="grid grid-cols-[48px_40px_1fr_1fr_1fr_70px_70px_70px_110px] items-center gap-2.5 px-3 py-2 text-xs font-medium text-text-muted uppercase tracking-wider">
             <div />
             <div>#</div>
             <div>Title</div>
@@ -157,6 +158,7 @@ export function TracksView({ tracks, onEditTrack }: { tracks: Track[]; onEditTra
             <div className="text-center">Format</div>
             <div>Freq</div>
             <div className="text-right">Time</div>
+            <div className="text-center">Rating</div>
           </div>
           {filtered.map((track, idx) => {
             const active = track.id === currentTrack?.id;
@@ -172,6 +174,7 @@ export function TracksView({ tracks, onEditTrack }: { tracks: Track[]; onEditTra
                 coverSrc={coverSrc}
                 allTracks={filtered}
                 onEditTrack={onEditTrack}
+                patchTrack={patchTrack}
               />
             );
           })}
@@ -189,6 +192,7 @@ function TrackRow({
   coverSrc,
   allTracks,
   onEditTrack,
+  patchTrack,
 }: {
   track: Track;
   index: number;
@@ -197,10 +201,11 @@ function TrackRow({
   coverSrc: string | undefined;
   allTracks: Track[];
   onEditTrack?: (track: Track) => void;
+  patchTrack: (filePath: string, patch: Partial<Track>) => void;
 }) {
   return (
     <div
-      className={`group relative grid grid-cols-[48px_40px_1fr_1fr_1fr_70px_70px_70px] items-center gap-2.5 px-3 py-2 rounded-md cursor-pointer hover:bg-white-5 transition-colors ${isActive ? "bg-white-5" : ""}`}
+      className={`group relative grid grid-cols-[48px_40px_1fr_1fr_1fr_70px_70px_70px_110px] items-center gap-2.5 px-3 py-2 rounded-md cursor-pointer hover:bg-white-5 transition-colors ${isActive ? "bg-white-5" : ""}`}
       onClick={() => playTrack(track, allTracks)}
     >
       {onEditTrack && (
@@ -234,6 +239,17 @@ function TrackRow({
       </div>
       <div className="text-sm text-text-secondary truncate">{formatSampleRate(track.sample_rate)}</div>
       <div className="text-sm text-text-muted tabular-nums text-right">{formatDuration(track.duration_secs)}</div>
+      <div className="flex justify-center">
+        {track.id !== -1 ? (
+          <StarRating
+            value={track.rating ?? 0}
+            onChange={(n) => {
+              patchTrack(track.file_path, { rating: n });
+              invoke("set_track_rating", { trackId: track.id, rating: n }).catch(() => {});
+            }}
+          />
+        ) : null}
+      </div>
     </div>
   );
 }

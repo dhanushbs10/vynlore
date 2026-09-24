@@ -1,7 +1,9 @@
 import { useMemo } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { Play, Maximize2, FolderOpen } from "lucide-react";
 import { hasCover } from "../../utils/format";
+import { usePlayer } from "../../context/PlayerContext";
+import StarRating from "../StarRating";
 import type { Track } from "../../types";
 
 interface HomeViewProps {
@@ -255,6 +257,7 @@ function TrackCard({
   onExpandTrack: (track: Track, queue?: Track[]) => void;
 }) {
   const coverSrc = hasCover(track) ? convertFileSrc(track.cover_path!) : undefined;
+  const { patchTrack } = usePlayer();
 
   return (
     <div
@@ -290,6 +293,18 @@ function TrackCard({
       </div>
       <div className="mt-2 text-sm font-medium text-text truncate" title={track.title}>{track.title}</div>
       <div className="text-xs text-text-secondary truncate mt-0.5" title={track.artist}>{track.artist}</div>
+      {track.id !== -1 && (
+        <div className="mt-1">
+          <StarRating
+            size={12}
+            value={track.rating ?? 0}
+            onChange={(n) => {
+              patchTrack(track.file_path, { rating: n });
+              invoke("set_track_rating", { trackId: track.id, rating: n }).catch(() => {});
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

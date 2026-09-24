@@ -33,6 +33,7 @@ fn ui_track_from_row(row: TrackRow) -> UiTrack {
     format,
     play_count,
     bitrate,
+    rating,
   ) = row;
   UiTrack {
     id,
@@ -52,6 +53,7 @@ fn ui_track_from_row(row: TrackRow) -> UiTrack {
     format,
     play_count,
     bitrate,
+    rating,
   }
 }
 
@@ -74,6 +76,7 @@ pub struct UiTrack {
   pub format: String,
   pub play_count: i64,
   pub bitrate: u32,
+  pub rating: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -234,7 +237,7 @@ pub fn rescan_folder(path: String, app: tauri::AppHandle, state: State<AppState>
 #[tauri::command]
 pub fn get_tracks(state: State<AppState>) -> Result<Vec<UiTrack>, String> {
   let db = state.db.lock().map_err(|e| e.to_string())?;
-  let mut stmt = db.conn.prepare("SELECT id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, COALESCE(track_number,0), COALESCE(disc_number,0), COALESCE(cover_path,''), COALESCE(lyrics,''), COALESCE(NULLIF(format,''), 'FLAC'), COALESCE(play_count,0), COALESCE(bitrate,0) FROM tracks ORDER BY id DESC").map_err(|e| e.to_string())?;
+  let mut stmt = db.conn.prepare("SELECT id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, COALESCE(track_number,0), COALESCE(disc_number,0), COALESCE(cover_path,''), COALESCE(lyrics,''), COALESCE(NULLIF(format,''), 'FLAC'), COALESCE(play_count,0), COALESCE(bitrate,0), COALESCE(rating,0) FROM tracks ORDER BY id DESC").map_err(|e| e.to_string())?;
   let track_iter = stmt.query_map([], |row| {
     Ok(UiTrack {
       id: row.get(0)?,
@@ -254,6 +257,7 @@ pub fn get_tracks(state: State<AppState>) -> Result<Vec<UiTrack>, String> {
       format: row.get(14)?,
       play_count: row.get(15)?,
       bitrate: row.get::<_, i64>(16)? as u32,
+      rating: row.get::<_, i64>(17)? as u8,
     })
   }).map_err(|e| e.to_string())?;
 
@@ -626,8 +630,8 @@ pub fn get_recently_played(limit: Option<u32>, state: State<AppState>) -> Result
     .map_err(|e| e.to_string())?;
   Ok(rows
     .into_iter()
-    .map(|(id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, track_number, disc_number, cover_path, lyrics, format, play_count, bitrate)| UiTrack {
-      id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, track_number, disc_number, cover_path, lyrics, format, play_count, bitrate,
+    .map(|(id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, track_number, disc_number, cover_path, lyrics, format, play_count, bitrate, rating)| UiTrack {
+      id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, track_number, disc_number, cover_path, lyrics, format, play_count, bitrate, rating,
     })
     .collect())
 }
@@ -690,8 +694,8 @@ pub fn get_playlist_tracks(state: State<AppState>, playlist_id: i64) -> Result<V
   let rows = db.get_playlist_tracks(playlist_id).map_err(|e| e.to_string())?;
   Ok(rows
     .into_iter()
-    .map(|(id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, track_number, disc_number, cover_path, lyrics, format, play_count, bitrate)| UiTrack {
-      id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, track_number, disc_number, cover_path, lyrics, format, play_count, bitrate,
+    .map(|(id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, track_number, disc_number, cover_path, lyrics, format, play_count, bitrate, rating)| UiTrack {
+      id, file_path, title, artist, album, genre, sample_rate, bit_depth, channels, duration_secs, track_number, disc_number, cover_path, lyrics, format, play_count, bitrate, rating,
     })
     .collect())
 }
@@ -710,6 +714,20 @@ pub fn is_track_liked(track_id: i64, state: State<AppState>) -> Result<bool, Str
   let liked_id = db.get_or_create_liked_playlist().map_err(|e| e.to_string())?;
   db.is_track_in_playlist(liked_id, track_id)
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_track_rating(track_id: i64, rating: u8, state: State<AppState>) -> Result<u8, String> {
+  let clamped = rating.min(5);
+  let db = state.db.lock().map_err(|e| e.to_string())?;
+  db.set_track_rating(track_id, clamped).map_err(|e| e.to_string())?;
+  Ok(clamped)
+}
+
+#[tauri::command]
+pub fn get_track_rating(track_id: i64, state: State<AppState>) -> Result<u8, String> {
+  let db = state.db.lock().map_err(|e| e.to_string())?;
+  db.get_track_rating(track_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

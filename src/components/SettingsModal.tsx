@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   X,
   FolderOpen,
@@ -12,10 +12,40 @@ import {
   XCircle,
   Cloud,
   MonitorCog,
+  Archive,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useThemes, builtinId, customId } from "../context/ThemeContext";
 import { usePlayer } from "../context/PlayerContext";
+
+const BACKUP_LOCAL_STORAGE_KEYS = [
+  "vynlore.volume",
+  "vynlore.device",
+  "vynlore.exclusive",
+  "vynlore.eq",
+  "vynlore.balance",
+  "vynlore.preamp",
+  "vynlore.sleepTimer",
+  "vynlore.replaygain",
+  "vynlore.playbackRate",
+  "vynlore.pitch",
+  "vynlore.crossfade",
+  "vynlore.theme",
+  "vynlore.scrobble.enabled",
+  "vynlore.scrobble.token",
+];
+const BACKUP_FORMAT_VERSION = "1.3.0";
+
+function backupErrorMessage(e: unknown, fallback: string): string {
+  if (e instanceof Error && e.message) return e.message;
+  return typeof e === "string" && e ? e : fallback;
+}
+
+function toBooleanValue(v: unknown): boolean {
+  return v === true || v === "true";
+}
 
 export interface ScanProgress {
   scanned: number;
@@ -42,6 +72,10 @@ export function SettingsModal({
   onRescan,
 }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const [backupStatus, setBackupStatus] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
   const { builtins, custom, currentId, setTheme, importTheme, exportTheme, deleteTheme } =
     useThemes();
   const { sleepTimerSeconds, sleepRemainingMs, setSleepTimer, cancelSleepTimer, replaygainMode, setReplaygainMode, scrobbleEnabled, scrobbleToken, setScrobbleEnabled, setScrobbleToken, closeToTray, setCloseToTray, notifyTrack, setNotifyTrack, autostart, setAutostart, smtcEnabled, setSmtcEnabled, crossfadeSeconds, setCrossfadeSeconds } =
@@ -62,6 +96,134 @@ export function SettingsModal({
   const pct = scanProgress?.total
     ? Math.min(100, (scanProgress.scanned / scanProgress.total) * 100)
     : null;
+
+  const handleExportSettings = async () => {
+    setBackupStatus(null);
+    try {
+      const settings: Record<string, unknown> = {};
+      for (const key of BACKUP_LOCAL_STORAGE_KEYS) {
+        const value = localStorage.getItem(key);
+        if (value !== null) settings[key] = value;
+      }
+      try {
+        settings.close_to_tray = await invoke<boolean>("get_close_to_tray");
+      } catch {
+        // backend unavailable — leave the key out
+      }
+      try {
+        settings.notify_track = await invoke<boolean>("get_notify_track");
+      } catch {
+        // backend unavailable — leave the key out
+      }
+      try {
+        settings.autostart = await invoke<boolean>("get_autostart");
+      } catch {
+        // backend unavailable — leave the key out
+      }
+      try {
+        const watched = await invoke<string | null>("get_watched_folder");
+        if (watched) settings.watched_folder = watched;
+      } catch {
+        // backend unavailable — leave the key out
+      }
+
+      const blob = {
+        app: "vynlore",
+        version: BACKUP_FORMAT_VERSION,
+        exported_at: new Date().toISOString(),
+        settings,
+      };
+
+      const targetPath = await saveDialog({
+        defaultPath: "vynlore-settings.json",
+        filters: [{ name: "Vynlore settings", extensions: ["json"] }],
+      });
+      if (typeof targetPath !== "string") return; // dialog cancelled
+
+      await invoke("export_settings_file", {
+        content: JSON.stringify(blob, null, 2),
+        targetPath,
+      });
+      setBackupStatus({ kind: "success", text: "Settings exported." });
+    } catch (e) {
+      setBackupStatus({
+        kind: "error",
+        text: backupErrorMessage(e, "Export failed."),
+      });
+    }
+  };
+
+  const handleImportSettings = async () => {
+    setBackupStatus(null);
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "Vynlore settings", extensions: ["json"] }],
+      });
+      if (typeof selected !== "string") return; // dialog cancelled
+
+      const raw = await invoke<string>("read_text_file", { path: selected });
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error("Not a valid JSON file.");
+      }
+      const blob = parsed as { app?: unknown; settings?: unknown } | null;
+      if (!blob || typeof blob !== "object" || blob.app !== "vynlore") {
+        throw new Error("Not a Vynlore settings file.");
+      }
+      if (!blob.settings || typeof blob.settings !== "object" || Array.isArray(blob.settings)) {
+        throw new Error("Settings file contains no settings.");
+      }
+      const settings = blob.settings as Record<string, unknown>;
+
+      const skipped: string[] = [];
+      for (const [key, value] of Object.entries(settings)) {
+        if (value === null || value === undefined) continue;
+        try {
+          if (key === "close_to_tray") {
+            await invoke<boolean>("set_close_to_tray", { enabled: toBooleanValue(value) });
+          } else if (key === "notify_track") {
+            await invoke<boolean>("set_notify_track", { enabled: toBooleanValue(value) });
+          } else if (key === "autostart") {
+            await invoke<boolean>("set_autostart", { enabled: toBooleanValue(value) });
+          } else if (key === "watched_folder") {
+            if (typeof value === "string" && value !== "") {
+              await invoke("set_watched_folder", { path: value });
+            }
+          } else {
+            // Restore raw strings verbatim (JSON-encoded values included); they
+            // are read again on next launch.
+            localStorage.setItem(key, String(value));
+          }
+        } catch {
+          skipped.push(key);
+        }
+      }
+
+      if (skipped.length > 0) {
+        setBackupStatus({
+          kind: "error",
+          text: `Imported, but ${skipped.length} value(s) could not be applied (${skipped
+            .slice(0, 3)
+            .join(", ")}).`,
+        });
+      } else {
+        setBackupStatus({
+          kind: "success",
+          text: "Settings imported. Some settings apply after restart.",
+        });
+      }
+    } catch (e) {
+      setBackupStatus({
+        kind: "error",
+        text: backupErrorMessage(e, "Import failed."),
+      });
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -481,6 +643,47 @@ export function SettingsModal({
                     </>
                   )}
                 </div>
+              </div>
+
+              <div className="mt-6">
+                <div className="flex items-center gap-2 mb-4">
+                  <Archive size={15} className="text-text-muted" />
+                  <span className="text-[11px] font-semibold tracking-[0.14em] uppercase text-text-muted">
+                    Backup
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-black text-[13px] font-semibold cursor-pointer hover:bg-white-90 transition-colors"
+                    onClick={handleExportSettings}
+                  >
+                    <Download size={14} />
+                    Export settings…
+                  </button>
+                  <button
+                    className="flex items-center gap-2 px-4 py-2 rounded-lg border border-border text-[13px] font-medium text-text-secondary cursor-pointer hover:text-text hover:bg-bg-hover transition-colors"
+                    onClick={handleImportSettings}
+                  >
+                    <Upload size={13} />
+                    Import settings…
+                  </button>
+                </div>
+
+                <div className="text-[11px] text-text-muted mt-2">
+                  Saves playback, audio, appearance and scrobbling preferences to a JSON file you can
+                  restore later. Some settings apply after restart.
+                </div>
+
+                {backupStatus && (
+                  <div
+                    className={`mt-2 text-[11px] ${
+                      backupStatus.kind === "success" ? "text-text-secondary" : "text-danger"
+                    }`}
+                  >
+                    {backupStatus.text}
+                  </div>
+                )}
               </div>
 
               <div className="mt-5 pt-4 border-t border-border">

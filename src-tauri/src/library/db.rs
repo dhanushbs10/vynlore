@@ -57,6 +57,7 @@ fn run_schema_migrations(conn: &Connection) -> rusqlite::Result<()> {
     ("tracks", "bitrate", "INTEGER"),
     ("tracks", "mtime", "INTEGER"),
     ("tracks", "size", "INTEGER"),
+    ("tracks", "rating", "INTEGER NOT NULL DEFAULT 0"),
     ("playlists", "cover_path", "TEXT"),
     ("playlists", "color", "TEXT"),
   ];
@@ -89,9 +90,9 @@ pub struct LibraryDb {
   pub conn: Connection,
 }
 
-/// Shared 17-field track row: (id, file_path, title, artist, album, genre,
+/// Shared 18-field track row: (id, file_path, title, artist, album, genre,
 /// sample_rate, bit_depth, channels, duration_secs, track_number, disc_number,
-/// cover_path, lyrics, format, play_count, bitrate).
+/// cover_path, lyrics, format, play_count, bitrate, rating).
 pub type TrackRow = (
   i64,
   String,
@@ -110,6 +111,7 @@ pub type TrackRow = (
   String,
   i64,
   u32,
+  u8,
 );
 
 pub(crate) fn map_track_row(
@@ -133,6 +135,7 @@ pub(crate) fn map_track_row(
     row.get(14)?,
     row.get(15)?,
     row.get::<_, i64>(16)? as u32,
+    row.get::<_, i64>(17)? as u8,
   ))
 }
 
@@ -144,6 +147,7 @@ pub struct StashedTrackState {
   pub play_count: i64,
   pub last_played: Option<i64>,
   pub liked: bool,
+  pub rating: u8,
   pub track_gain: Option<f64>,
   pub track_peak: Option<f64>,
   pub album_gain: Option<f64>,
@@ -286,7 +290,7 @@ impl LibraryDb {
       "SELECT id, file_path, title, artist, album, genre,
               sample_rate, bit_depth, channels, duration_secs,
               COALESCE(track_number, 0), COALESCE(disc_number, 0), COALESCE(cover_path,''), COALESCE(lyrics,''),
-              COALESCE(NULLIF(format,''), 'FLAC'), COALESCE(play_count, 0), COALESCE(bitrate, 0)
+              COALESCE(NULLIF(format,''), 'FLAC'), COALESCE(play_count, 0), COALESCE(bitrate, 0), COALESCE(rating, 0)
        FROM tracks WHERE file_path = ?1",
     )?;
     let mut rows = stmt.query_map([file_path], map_track_row)?;
@@ -505,7 +509,7 @@ impl LibraryDb {
       "SELECT t.id, t.file_path, t.title, t.artist, t.album, t.genre,
               t.sample_rate, t.bit_depth, t.channels, t.duration_secs,
               COALESCE(t.track_number, 0), COALESCE(t.disc_number, 0), COALESCE(t.cover_path,''), COALESCE(t.lyrics,''),
-              COALESCE(NULLIF(t.format,''), 'FLAC'), COALESCE(t.play_count, 0), COALESCE(t.bitrate, 0)
+              COALESCE(NULLIF(t.format,''), 'FLAC'), COALESCE(t.play_count, 0), COALESCE(t.bitrate, 0), COALESCE(t.rating, 0)
        FROM playlist_tracks pt
        JOIN tracks t ON t.id = pt.track_id
        WHERE pt.playlist_id = ?1
@@ -530,6 +534,28 @@ impl LibraryDb {
     Ok(())
   }
 
+  /// Persists a 0-5 star rating for a track row.
+  pub fn set_track_rating(&self, track_id: i64, rating: u8) -> Result<()> {
+    self.conn.execute(
+      "UPDATE tracks SET rating = ?1 WHERE id = ?2",
+      rusqlite::params![rating, track_id],
+    )?;
+    Ok(())
+  }
+
+  /// Reads the persisted rating for a track row (0 when absent).
+  pub fn get_track_rating(&self, track_id: i64) -> Result<u8> {
+    match self.conn.query_row(
+      "SELECT COALESCE(rating, 0) FROM tracks WHERE id = ?1",
+      [track_id],
+      |r| r.get::<_, i64>(0),
+    ) {
+      Ok(v) => Ok(v as u8),
+      Err(rusqlite::Error::QueryReturnedNoRows) => Ok(0),
+      Err(e) => Err(e),
+    }
+  }
+
   pub fn recently_played(
     &self,
     limit: u32,
@@ -538,7 +564,7 @@ impl LibraryDb {
       "SELECT t.id, t.file_path, t.title, t.artist, t.album, t.genre,
               t.sample_rate, t.bit_depth, t.channels, t.duration_secs,
               COALESCE(t.track_number, 0), COALESCE(t.disc_number, 0), COALESCE(t.cover_path,''), COALESCE(t.lyrics,''),
-              COALESCE(NULLIF(t.format,''), 'FLAC'), COALESCE(t.play_count, 0), COALESCE(t.bitrate, 0)
+              COALESCE(NULLIF(t.format,''), 'FLAC'), COALESCE(t.play_count, 0), COALESCE(t.bitrate, 0), COALESCE(t.rating, 0)
        FROM tracks t
        WHERE t.last_played IS NOT NULL
        ORDER BY t.last_played DESC
@@ -557,7 +583,7 @@ impl LibraryDb {
       "SELECT t.id, t.file_path, t.title, t.artist, t.album, t.genre,
               t.sample_rate, t.bit_depth, t.channels, t.duration_secs,
               COALESCE(t.track_number, 0), COALESCE(t.disc_number, 0), COALESCE(t.cover_path,''), COALESCE(t.lyrics,''),
-              COALESCE(NULLIF(t.format,''), 'FLAC'), COALESCE(t.play_count, 0), COALESCE(t.bitrate, 0)
+              COALESCE(NULLIF(t.format,''), 'FLAC'), COALESCE(t.play_count, 0), COALESCE(t.bitrate, 0), COALESCE(t.rating, 0)
        FROM tracks t
        ORDER BY t.id DESC
        LIMIT ?1",
@@ -575,7 +601,7 @@ impl LibraryDb {
       "SELECT t.id, t.file_path, t.title, t.artist, t.album, t.genre,
               t.sample_rate, t.bit_depth, t.channels, t.duration_secs,
               COALESCE(t.track_number, 0), COALESCE(t.disc_number, 0), COALESCE(t.cover_path,''), COALESCE(t.lyrics,''),
-              COALESCE(NULLIF(t.format,''), 'FLAC'), COALESCE(t.play_count, 0), COALESCE(t.bitrate, 0)
+              COALESCE(NULLIF(t.format,''), 'FLAC'), COALESCE(t.play_count, 0), COALESCE(t.bitrate, 0), COALESCE(t.rating, 0)
        FROM tracks t
        WHERE COALESCE(t.play_count, 0) > 0
        ORDER BY t.play_count DESC, t.last_played DESC NULLS LAST
@@ -644,12 +670,12 @@ impl LibraryDb {
   /// Snapshot the restorable state of a track row. Returns None when the row
 /// doesn't exist (genuinely new file — nothing to preserve).
 pub fn stash_track_state(&self, file_path: &str) -> Option<StashedTrackState> {
-  let (track_id, play_count, last_played): (i64, i64, Option<i64>) = self
+  let (track_id, play_count, last_played, rating): (i64, i64, Option<i64>, i64) = self
     .conn
     .query_row(
-      "SELECT id, COALESCE(play_count,0), last_played FROM tracks WHERE file_path = ?1",
+      "SELECT id, COALESCE(play_count,0), last_played, COALESCE(rating,0) FROM tracks WHERE file_path = ?1",
       [file_path],
-      |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+      |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )
     .ok()?;
   let (track_gain, album_gain, track_peak) = self.get_replaygain(file_path).ok()?;
@@ -668,6 +694,7 @@ pub fn stash_track_state(&self, file_path: &str) -> Option<StashedTrackState> {
     play_count,
     last_played,
     liked,
+    rating: rating as u8,
     track_gain,
     track_peak,
     album_gain,
@@ -680,13 +707,14 @@ pub fn stash_track_state(&self, file_path: &str) -> Option<StashedTrackState> {
 /// stash only backfills what would otherwise be lost.
 pub fn restore_track_state(&self, file_path: &str, s: &StashedTrackState) -> Result<()> {
   self.conn.execute(
-    "UPDATE tracks SET play_count = ?1, last_played = ?2,
-       track_gain = COALESCE(track_gain, ?3), track_peak = COALESCE(track_peak, ?4),
-       album_gain = COALESCE(album_gain, ?5), waveform = COALESCE(waveform, ?6)
-     WHERE file_path = ?7",
+    "UPDATE tracks SET play_count = ?1, last_played = ?2, rating = ?3,
+       track_gain = COALESCE(track_gain, ?4), track_peak = COALESCE(track_peak, ?5),
+       album_gain = COALESCE(album_gain, ?6), waveform = COALESCE(waveform, ?7)
+     WHERE file_path = ?8",
     rusqlite::params![
       s.play_count,
       s.last_played,
+      s.rating,
       s.track_gain,
       s.track_peak,
       s.album_gain,

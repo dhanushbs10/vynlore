@@ -8,6 +8,7 @@ mod decoder;
 mod error;
 mod library;
 mod smtc;
+mod settings_io;
 mod state;
 
 use state::AppState;
@@ -430,6 +431,8 @@ fn main() {
       commands::get_playlist_name,
       commands::toggle_like_track,
       commands::is_track_liked,
+      commands::set_track_rating,
+      commands::get_track_rating,
       commands::get_watched_folder,
       commands::set_watched_folder,
       commands::rescan_folder,
@@ -444,7 +447,8 @@ fn main() {
       commands::list_theme_files,
       commands::save_theme_file,
       commands::delete_theme_file,
-      commands::export_theme_file
+      commands::export_theme_file,
+      settings_io::export_settings_file
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

@@ -1,11 +1,12 @@
 import { useMemo, useCallback } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, Play, Shuffle, Repeat, Repeat1 } from "lucide-react";
 import { motion } from "framer-motion";
 import { parseArtists } from "../../utils/artists";
 import { usePlayer } from "../../context/PlayerContext";
 import { formatDuration, hasCover } from "../../utils/format";
 import { fisherYates } from "../../utils/shuffle";
+import StarRating from "../StarRating";
 import type { Track } from "../../types";
 
 interface ArtistDetailViewProps {
@@ -16,7 +17,7 @@ interface ArtistDetailViewProps {
 }
 
 export function ArtistDetailView({ artist, tracks, onBack, playTrack }: ArtistDetailViewProps) {
-  const { currentTrack, isShuffle, toggleShuffle, repeatMode, toggleRepeat } = usePlayer();
+  const { currentTrack, isShuffle, toggleShuffle, repeatMode, toggleRepeat, patchTrack } = usePlayer();
 
   const artistTracks = useMemo(
     () => tracks.filter((t) => parseArtists(t.artist).includes(artist)),
@@ -139,11 +140,12 @@ export function ArtistDetailView({ artist, tracks, onBack, playTrack }: ArtistDe
               </div>
 
               <div>
-                <div className="grid grid-cols-[48px_40px_1fr_70px] items-center gap-2.5 px-3 py-2 text-xs font-medium text-text-muted uppercase tracking-wider">
+                <div className="grid grid-cols-[48px_40px_1fr_70px_110px] items-center gap-2.5 px-3 py-2 text-xs font-medium text-text-muted uppercase tracking-wider">
                   <div />
                   <div>#</div>
                   <div>Title</div>
                   <div className="text-right">Time</div>
+                  <div className="text-center">Rating</div>
                 </div>
                 {albumTracks.length === 0 ? (
                   <div className="text-center py-16 text-text-muted">
@@ -158,7 +160,7 @@ export function ArtistDetailView({ artist, tracks, onBack, playTrack }: ArtistDe
                     return (
                       <div
                         key={track.id}
-                        className={`grid grid-cols-[48px_40px_1fr_70px] items-center gap-2.5 px-3 py-2 rounded-md cursor-pointer hover:bg-white-5 transition-colors ${active ? "bg-white-5" : ""}`}
+                        className={`grid grid-cols-[48px_40px_1fr_70px_110px] items-center gap-2.5 px-3 py-2 rounded-md cursor-pointer hover:bg-white-5 transition-colors ${active ? "bg-white-5" : ""}`}
                         onClick={() => playTrack(track, artistTracks)}
                       >
                         <div className="w-12">
@@ -173,6 +175,17 @@ export function ArtistDetailView({ artist, tracks, onBack, playTrack }: ArtistDe
                         </div>
                         <div className="text-sm font-medium text-text truncate">{track.title}</div>
                         <div className="text-sm text-text-muted tabular-nums text-right">{formatDuration(track.duration_secs)}</div>
+                        <div className="flex justify-center">
+                          {track.id !== -1 ? (
+                            <StarRating
+                              value={track.rating ?? 0}
+                              onChange={(n) => {
+                                patchTrack(track.file_path, { rating: n });
+                                invoke("set_track_rating", { trackId: track.id, rating: n }).catch(() => {});
+                              }}
+                            />
+                          ) : null}
+                        </div>
                       </div>
                     );
                   })
