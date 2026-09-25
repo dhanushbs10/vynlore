@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use cpal::traits::{DeviceTrait, HostTrait};
@@ -9,9 +10,12 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use tauri::{Emitter, Manager, State};
 
 use crate::audio::player;
-use crate::library::db::TrackRow;
+use crate::library::db::{LibraryDb, TrackRow};
 use crate::library::scanner::scan_folder_with_progress as scan_folder_internal;
-use crate::library::watcher::{start_watcher as spawn_watcher, WatcherEvent};
+use crate::library::watcher::{
+  folder_key, reconcile_watchers as reconcile_folder_watchers,
+  start_watcher as spawn_watcher, stop_watcher as stop_folder_watcher, WatcherEvent,
+};
 use crate::state::AppState;
 
 fn ui_track_from_row(row: TrackRow) -> UiTrack {
@@ -96,7 +100,10 @@ pub struct UiPlaylist {
 
 #[derive(Serialize, Deserialize)]
 struct AppConfig {
-  pub watched_folder: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  watched_folder: Option<String>,
+  #[serde(default)]
+  watched_folders: Vec<String>,
 }
 
 fn config_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -108,10 +115,20 @@ fn config_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 fn read_config(app: &tauri::AppHandle) -> Result<AppConfig, String> {
   let path = config_path(app)?;
   if !path.exists() {
-    return Ok(AppConfig { watched_folder: None });
+    return Ok(AppConfig { watched_folder: None, watched_folders: Vec::new() });
   }
   let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-  let config: AppConfig = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+  let mut config: AppConfig = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+  config.watched_folders = normalize_folders(std::mem::take(&mut config.watched_folders));
+  if config.watched_folders.is_empty() {
+    if let Some(folder) = config.watched_folder.take() {
+      if !folder.trim().is_empty() {
+        config.watched_folders.push(folder);
+      }
+    }
+  } else {
+    config.watched_folder = None;
+  }
   Ok(config)
 }
 
@@ -122,28 +139,113 @@ fn write_config(app: &tauri::AppHandle, config: &AppConfig) -> Result<(), String
   Ok(())
 }
 
-#[tauri::command]
-pub fn get_watched_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
-  let config = read_config(&app)?;
-  Ok(config.watched_folder)
+fn normalize_folders(folders: Vec<String>) -> Vec<String> {
+  let mut out: Vec<String> = Vec::new();
+  for folder in folders {
+    if folder.trim().is_empty() {
+      continue;
+    }
+    let key = folder_key(Path::new(&folder));
+    if !out.iter().any(|existing| folder_key(Path::new(existing)) == key) {
+      out.push(folder);
+    }
+  }
+  out
 }
 
-#[tauri::command]
-pub fn set_watched_folder(path: String, app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
-  write_config(&app, &AppConfig { watched_folder: Some(path.clone()) })?;
+fn write_watched_folders(app: &tauri::AppHandle, folders: &[String]) -> Result<(), String> {
+  write_config(
+    app,
+    &AppConfig { watched_folder: None, watched_folders: folders.to_vec() },
+  )
+}
 
-  spawn_watcher(app.clone(), state.db.clone(), Path::new(&path), &state.cover_dir).map_err(|e| e.to_string())?;
+fn folder_is_listed(folder: &str, folders: &[String]) -> bool {
+  let key = folder_key(Path::new(folder));
+  folders.iter().any(|candidate| folder_key(Path::new(candidate)) == key)
+}
 
-  let db = state.db.clone();
-  let app_for_emit = app.clone();
-  let cover_dir_scan = state.cover_dir.clone();
+fn reconcile_state_watchers(
+  app: &tauri::AppHandle,
+  state: &AppState,
+  folders: &[String],
+) -> Result<(), String> {
+  reconcile_folder_watchers(app.clone(), state.db.clone(), &state.cover_dir, folders)
+}
+
+enum ScanPrune {
+  SingleFolder(String),
+  FolderOnly(String),
+  Configured { folder: String, folders: Vec<String> },
+}
+
+fn apply_scan_prune(db: &Arc<Mutex<LibraryDb>>, prune: ScanPrune) {
+  let folder = match &prune {
+    ScanPrune::SingleFolder(folder)
+    | ScanPrune::FolderOnly(folder)
+    | ScanPrune::Configured { folder, .. } => folder,
+  };
+  if !Path::new(folder).is_dir() {
+    return;
+  }
+  let Ok(dbg) = db.lock() else {
+    return;
+  };
+  match prune {
+    ScanPrune::SingleFolder(folder) => {
+      if let Err(e) = dbg.remove_tracks_not_in_folder(&folder) {
+        eprintln!("Failed to prune old-folder tracks: {}", e);
+      }
+    }
+    ScanPrune::FolderOnly(folder) => {
+      if let Err(e) = dbg.prune_missing_files_in_folder(&folder) {
+        eprintln!("Failed to prune missing files in folder: {}", e);
+      }
+    }
+    ScanPrune::Configured { folder, folders } => {
+      if let Err(e) = dbg.prune_missing_files_in_folder(&folder) {
+        eprintln!("Failed to prune missing files in folder: {}", e);
+      }
+      if let Err(e) = dbg.remove_tracks_not_in_folders(&folders) {
+        eprintln!("Failed to prune unwatched-folder tracks: {}", e);
+      }
+    }
+  }
+}
+
+fn emit_unavailable_scan(app: &tauri::AppHandle, folder: &str) {
+  let _ = app.emit(
+    "watcher-event",
+    WatcherEvent {
+      title: "Scan failed".to_string(),
+      artist: folder.to_string(),
+      count: 0,
+      total: None,
+      kind: Some("scan".to_string()),
+    },
+  );
+}
+
+fn spawn_folder_scan(
+  app: tauri::AppHandle,
+  db: Arc<Mutex<LibraryDb>>,
+  cover_dir: PathBuf,
+  folder: String,
+  progress_title: String,
+  complete_title: String,
+  failure_title: String,
+  progress_artist: String,
+  complete_artist: String,
+  prune: ScanPrune,
+  emit_failure: bool,
+) {
   thread::spawn(move || {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      scan_folder_internal(db.as_ref(), Path::new(&path), &cover_dir_scan, |count, total| {
+      scan_folder_internal(db.as_ref(), Path::new(&folder), &cover_dir, |count, total| {
         if count == 0 || count % 50 == 0 {
-          let _ = app_for_emit.emit("watcher-event", WatcherEvent {
-            title: "Scanning...".to_string(),
-            artist: path.clone(),
+          let _ = app.emit("watcher-event", WatcherEvent {
+            title: progress_title.clone(),
+            artist: progress_artist.clone(),
             count,
             total: Some(total),
             kind: Some("scan".to_string()),
@@ -154,29 +256,25 @@ pub fn set_watched_folder(path: String, app: tauri::AppHandle, state: State<AppS
 
     match result {
       Ok(Ok(count)) => {
-        // This folder is now the only one being watched — drop tracks that
-        // came from an older watched folder (folder switch).
-        if let Ok(db) = db.lock() {
-          if let Err(e) = db.remove_tracks_not_in_folder(&path) {
-            eprintln!("Failed to prune old-folder tracks: {}", e);
-          }
-        }
-        let _ = app_for_emit.emit("watcher-event", WatcherEvent {
-          title: "Scan complete".to_string(),
-          artist: path,
+        apply_scan_prune(&db, prune);
+        let _ = app.emit("watcher-event", WatcherEvent {
+          title: complete_title,
+          artist: complete_artist,
           count,
           total: None,
           kind: Some("scan".to_string()),
         });
       }
       Ok(Err(e)) => {
-        let _ = app_for_emit.emit("watcher-event", WatcherEvent {
-          title: "Scan failed".to_string(),
-          artist: String::new(),
-          count: 0,
-          total: None,
-          kind: Some("scan".to_string()),
-        });
+        if emit_failure {
+          let _ = app.emit("watcher-event", WatcherEvent {
+            title: failure_title,
+            artist: progress_artist,
+            count: 0,
+            total: None,
+            kind: Some("scan".to_string()),
+          });
+        }
         eprintln!("Background scan error: {}", e);
       }
       Err(e) => {
@@ -184,53 +282,191 @@ pub fn set_watched_folder(path: String, app: tauri::AppHandle, state: State<AppS
       }
     }
   });
+}
+
+#[tauri::command]
+pub fn get_watched_folders(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+  let config = read_config(&app)?;
+  Ok(config.watched_folders)
+}
+
+#[tauri::command]
+pub fn get_watched_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+  let config = read_config(&app)?;
+  Ok(config.watched_folders.into_iter().next())
+}
+
+#[tauri::command]
+pub fn set_watched_folder(path: String, app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
+  let folders = normalize_folders(vec![path]);
+  let folder = folders.first().cloned().ok_or_else(|| "Folder path is empty".to_string())?;
+  write_watched_folders(&app, &folders)?;
+  reconcile_state_watchers(&app, &state, &folders)?;
+
+  if Path::new(&folder).is_dir() {
+    let db = state.db.clone();
+    let cover_dir_scan = state.cover_dir.clone();
+    spawn_folder_scan(
+      app.clone(),
+      db,
+      cover_dir_scan,
+      folder.clone(),
+      "Scanning...".to_string(),
+      "Scan complete".to_string(),
+      "Scan failed".to_string(),
+      folder.clone(),
+      folder.clone(),
+      ScanPrune::SingleFolder(folder.clone()),
+      true,
+    );
+  } else {
+    emit_unavailable_scan(&app, &folder);
+  }
 
   Ok(())
 }
 
 #[tauri::command]
-pub fn rescan_folder(path: String, app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
-  let db = state.db.clone();
-  let cover_dir_scan = state.cover_dir.clone();
-  thread::spawn(move || {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      scan_folder_internal(db.as_ref(), Path::new(&path), &cover_dir_scan, |count, total| {
-        if count == 0 || count % 50 == 0 {
-          let _ = app.emit("watcher-event", WatcherEvent {
-            title: "Rescanning...".to_string(),
-            artist: String::new(),
-            count,
-            total: Some(total),
-            kind: Some("scan".to_string()),
-          });
-        }
-      })
-    }));
+pub fn set_watched_folders(
+  folders: Vec<String>,
+  app: tauri::AppHandle,
+  state: State<AppState>,
+) -> Result<Vec<String>, String> {
+  let folders = normalize_folders(folders);
+  let old_folders = read_config(&app)?.watched_folders;
+  write_watched_folders(&app, &folders)?;
+  reconcile_state_watchers(&app, &state, &folders)?;
 
-    match result {
-      Ok(Ok(count)) => {
-        // Keep the library tidy relative to the currently watched folder.
-        if let Ok(db) = db.lock() {
-          if let Err(e) = db.remove_tracks_not_in_folder(&path) {
-            eprintln!("Failed to prune old-folder tracks: {}", e);
-          }
-        }
-        let _ = app.emit("watcher-event", WatcherEvent {
-          title: "Rescan complete".to_string(),
-          artist: String::new(),
-          count,
-          total: None,
-          kind: Some("scan".to_string()),
-        });
-      }
-      Ok(Err(e)) => {
-        eprintln!("Background rescan error: {}", e);
-      }
-      Err(e) => {
-        eprintln!("Background rescan panic: {:?}", e);
+  {
+    let db = state.db.clone();
+    if let Ok(dbg) = db.lock() {
+      if let Err(e) = dbg.remove_tracks_not_in_folders(&folders) {
+        eprintln!("Failed to prune unwatched-folder tracks: {}", e);
       }
     }
-  });
+  }
+
+  for folder in &folders {
+    if !folder_is_listed(folder, &old_folders) {
+      if Path::new(folder).is_dir() {
+        let db = state.db.clone();
+        let cover_dir_scan = state.cover_dir.clone();
+        spawn_folder_scan(
+          app.clone(),
+          db,
+          cover_dir_scan,
+          folder.clone(),
+          "Scanning...".to_string(),
+          "Scan complete".to_string(),
+          "Scan failed".to_string(),
+          folder.clone(),
+          folder.clone(),
+          ScanPrune::Configured { folder: folder.clone(), folders: folders.clone() },
+          true,
+        );
+      } else {
+        emit_unavailable_scan(&app, folder);
+      }
+    }
+  }
+
+  Ok(folders)
+}
+
+#[tauri::command]
+pub fn add_watched_folder(
+  path: String,
+  app: tauri::AppHandle,
+  state: State<AppState>,
+) -> Result<Vec<String>, String> {
+  if path.trim().is_empty() {
+    return Err("Folder path is empty".to_string());
+  }
+  let mut folders = read_config(&app)?.watched_folders;
+  if folder_is_listed(&path, &folders) {
+    return Ok(folders);
+  }
+  folders.push(path.clone());
+  let folders = normalize_folders(folders);
+  write_watched_folders(&app, &folders)?;
+  reconcile_state_watchers(&app, &state, &folders)?;
+
+  if Path::new(&path).is_dir() {
+    let db = state.db.clone();
+    let cover_dir_scan = state.cover_dir.clone();
+    spawn_folder_scan(
+      app.clone(),
+      db,
+      cover_dir_scan,
+      path.clone(),
+      "Scanning...".to_string(),
+      "Scan complete".to_string(),
+      "Scan failed".to_string(),
+      path.clone(),
+      path.clone(),
+      ScanPrune::FolderOnly(path.clone()),
+      true,
+    );
+  } else {
+    emit_unavailable_scan(&app, &path);
+  }
+
+  Ok(folders)
+}
+
+#[tauri::command]
+pub fn remove_watched_folder(
+  path: String,
+  app: tauri::AppHandle,
+  state: State<AppState>,
+) -> Result<Vec<String>, String> {
+  let mut folders = read_config(&app)?.watched_folders;
+  let Some(index) = folders
+    .iter()
+    .position(|folder| folder_key(Path::new(folder)) == folder_key(Path::new(&path)))
+  else {
+    return Ok(folders);
+  };
+  let removed = folders.remove(index);
+  let folders = normalize_folders(folders);
+  write_watched_folders(&app, &folders)?;
+  stop_folder_watcher(Path::new(&removed));
+  reconcile_state_watchers(&app, &state, &folders)?;
+
+  {
+    let db = state.db.clone();
+    if let Ok(dbg) = db.lock() {
+      dbg.remove_tracks_in_folder(&removed).map_err(|e| e.to_string())?;
+    }
+  }
+
+  Ok(folders)
+}
+
+#[tauri::command]
+pub fn rescan_folder(path: String, app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
+  if path.trim().is_empty() {
+    return Err("Folder path is empty".to_string());
+  }
+  if !Path::new(&path).is_dir() {
+    emit_unavailable_scan(&app, &path);
+    return Err("Folder is unavailable".to_string());
+  }
+  let db = state.db.clone();
+  let cover_dir_scan = state.cover_dir.clone();
+  spawn_folder_scan(
+    app,
+    db,
+    cover_dir_scan,
+    path.clone(),
+    "Rescanning...".to_string(),
+    "Rescan complete".to_string(),
+    "Rescan failed".to_string(),
+    path.clone(),
+    path.clone(),
+    ScanPrune::FolderOnly(path),
+    true,
+  );
   Ok(())
 }
 

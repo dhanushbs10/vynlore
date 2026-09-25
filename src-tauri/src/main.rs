@@ -191,9 +191,10 @@ fn main() {
       // drive/path is unreachable right now (unplugged USB, sleeping NAS),
       // pruning would nuke the entire library including likes and playlists —
       // skip it instead of destroying data.
-      let watched_gone = commands::get_watched_folder(app.handle().clone())
-        .map(|opt| opt.map(|f| !std::path::Path::new(&f).is_dir()).unwrap_or(false))
-        .unwrap_or(false);
+      let watched_folders = commands::get_watched_folders(app.handle().clone()).unwrap_or_default();
+      let watched_gone = watched_folders
+        .iter()
+        .any(|folder| !std::path::Path::new(folder).is_dir());
       if watched_gone {
         eprintln!("Watched folder unreachable — skipping library prune to protect data");
       } else {
@@ -301,61 +302,83 @@ fn main() {
         })
         .expect("failed to spawn spectrum thread");
 
-      if let Ok(Some(folder)) = commands::get_watched_folder(app.handle().clone()) {
+      {
+        let watched_folders = commands::get_watched_folders(app.handle().clone()).unwrap_or_default();
         let db = app.state::<AppState>().db.clone();
-        let folder_path = folder.clone();
-        let app_handle = app.handle().clone();
-        let cover_dir_scan = cover_dir.clone();
-        let _ = std::thread::Builder::new()
-          .name("vynlore-startup-scan".into())
-          .spawn(move || {
-          let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scan_folder_internal(
-              db.as_ref(),
-              std::path::Path::new(&folder_path),
-              &cover_dir_scan,
-              |count, total| {
-                if count == 0 || count % 50 == 0 {
-                  let _ = app_handle.emit("watcher-event", WatcherEvent {
-                    title: "Startup scan...".to_string(),
-                    artist: folder_path.clone(),
-                    count,
-                    total: Some(total),
-                    kind: Some("scan".to_string()),
-                  });
+        let folder_list = watched_folders.clone();
+        if !folder_list.is_empty() {
+          let db_for_scan = db.clone();
+          let app_handle = app.handle().clone();
+          let cover_dir_scan = cover_dir.clone();
+          let _ = std::thread::Builder::new()
+            .name("vynlore-startup-scan".into())
+            .spawn(move || {
+              for folder in &folder_list {
+                if !std::path::Path::new(folder).is_dir() {
+                  eprintln!("Skipping startup scan for unavailable folder: {}", folder);
+                  continue;
                 }
-              },
-            )
-          }));
+                let folder_path = folder.clone();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                  scan_folder_internal(
+                    db_for_scan.as_ref(),
+                    std::path::Path::new(&folder_path),
+                    &cover_dir_scan,
+                    |count, total| {
+                      if count == 0 || count % 50 == 0 {
+                        let _ = app_handle.emit("watcher-event", WatcherEvent {
+                          title: "Startup scan...".to_string(),
+                          artist: folder_path.clone(),
+                          count,
+                          total: Some(total),
+                          kind: Some("scan".to_string()),
+                        });
+                      }
+                    },
+                  )
+                }));
 
-          match result {
-            Ok(Ok(count)) => {
-              // Drop tracks from a previously configured folder that is no
-              // longer watched (folder switched while the app was off).
-              if let Ok(dbg) = db.lock() {
-                if let Err(e) = dbg.remove_tracks_not_in_folder(&folder_path) {
-                  eprintln!("Failed to prune old-folder tracks: {}", e);
+                match result {
+                  Ok(Ok(count)) => {
+                    if std::path::Path::new(&folder_path).is_dir() {
+                      if let Ok(dbg) = db_for_scan.lock() {
+                        if let Err(e) = dbg.prune_missing_files_in_folder(&folder_path) {
+                          eprintln!("Failed to prune missing files in folder: {}", e);
+                        }
+                      }
+                    }
+                    let _ = app_handle.emit("watcher-event", WatcherEvent {
+                      title: "Startup scan complete".to_string(),
+                      artist: folder_path,
+                      count,
+                      total: None,
+                      kind: Some("scan".to_string()),
+                    });
+                  }
+                  Ok(Err(e)) => {
+                    eprintln!("Startup scan error: {}", e);
+                  }
+                  Err(e) => {
+                    eprintln!("Startup scan panic: {:?}", e);
+                  }
                 }
               }
-              let _ = app_handle.emit("watcher-event", WatcherEvent {
-                title: "Startup scan complete".to_string(),
-                artist: folder_path,
-                count,
-                total: None,
-                kind: Some("scan".to_string()),
-              });
-            }
-            Ok(Err(e)) => {
-              eprintln!("Startup scan error: {}", e);
-            }
-            Err(e) => {
-              eprintln!("Startup scan panic: {:?}", e);
-            }
-          }
-        });
 
-        if let Err(e) = commands::start_watcher(folder, app.handle().clone(), app.state::<AppState>()) {
-          eprintln!("Failed to start watcher: {}", e);
+              if let Ok(dbg) = db_for_scan.lock() {
+                if let Err(e) = dbg.remove_tracks_not_in_folders(&folder_list) {
+                  eprintln!("Failed to prune unwatched-folder tracks: {}", e);
+                }
+              }
+            });
+        }
+
+        if let Err(e) = library::watcher::reconcile_watchers(
+          app.handle().clone(),
+          db,
+          &cover_dir,
+          &watched_folders,
+        ) {
+          eprintln!("Failed to reconcile watchers: {}", e);
         }
       }
 
@@ -433,8 +456,12 @@ fn main() {
       commands::is_track_liked,
       commands::set_track_rating,
       commands::get_track_rating,
+      commands::get_watched_folders,
       commands::get_watched_folder,
       commands::set_watched_folder,
+      commands::set_watched_folders,
+      commands::add_watched_folder,
+      commands::remove_watched_folder,
       commands::rescan_folder,
       commands::delete_playlist,
       commands::rename_playlist,

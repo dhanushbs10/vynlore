@@ -12,7 +12,7 @@ interface HomeViewProps {
   topPlayed?: Track[];
   playTrack: (track: Track, queue?: Track[]) => void;
   onExpandTrack: (track: Track, queue?: Track[]) => void;
-  watchedFolder: string | null;
+  watchedFolders: string[];
   onSelectFolder: () => void;
   scanning?: boolean;
   scanProgress?: { scanned: number; total: number | null } | null;
@@ -81,7 +81,7 @@ function buildSuggestions(recent: Track[], library: Track[]) {
   return suggestions;
 }
 
-export function HomeView({ libraryTracks, recentlyPlayed = [], topPlayed = [], playTrack, onExpandTrack, watchedFolder, onSelectFolder, scanning, scanProgress }: HomeViewProps) {
+export function HomeView({ libraryTracks, recentlyPlayed = [], topPlayed = [], playTrack, onExpandTrack, watchedFolders, onSelectFolder, scanning, scanProgress }: HomeViewProps) {
   const recentlyAdded = useMemo(() => {
     return [...libraryTracks].sort((a, b) => b.id - a.id).slice(0, 20);
   }, [libraryTracks]);
@@ -91,12 +91,12 @@ export function HomeView({ libraryTracks, recentlyPlayed = [], topPlayed = [], p
     [recentlyPlayed, libraryTracks]
   );
 
-  if (!watchedFolder) {
+  if (watchedFolders.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-4 pb-24">
         <FolderOpen size={48} className="text-text-muted mb-2" />
-        <div className="text-lg font-semibold text-text-secondary">No folder selected</div>
-        <div className="text-sm text-text-muted mb-4">Select a music folder to get started</div>
+         <div className="text-lg font-semibold text-text-secondary">No music folders selected</div>
+         <div className="text-sm text-text-muted mb-4">Select one or more music folders to get started</div>
         <button
           onClick={onSelectFolder}
           className="flex items-center gap-2 px-7 py-3 rounded-lg bg-white text-black text-sm font-semibold cursor-pointer"

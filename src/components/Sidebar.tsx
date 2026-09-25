@@ -134,13 +134,13 @@ export function Sidebar({ onAddFolder, onRescan, currentView, onNavClick, scanni
           className="flex-1 py-2 px-3 border border-border text-sm font-medium text-text-secondary cursor-pointer hover:text-text transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           onClick={onAddFolder}
         >
-          {scanning ? "Scanning…" : hasFolder ? "Change Folder" : "+ Add Folder"}
+          {scanning ? "Scanning…" : hasFolder ? "Add Folder" : "+ Add Folder"}
         </button>
         {hasFolder && !scanning && onRescan && (
           <button
             className="py-2 px-2.5 border border-border text-sm font-medium text-text-secondary cursor-pointer hover:text-text transition-colors"
             onClick={onRescan}
-            title="Rescan music folder"
+            title="Rescan music folders"
           >
             ↻
           </button>

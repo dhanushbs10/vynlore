@@ -31,6 +31,22 @@ export type View = "now" | "browse" | "albums" | "artists" | "playlists" | "play
 
 type WatcherPayload = { title: string; artist: string; count: number; total?: number | null; kind?: string | null };
 
+function folderPathKey(path: string): string {
+  let key = path.trim().replace(/[\\/]+$/, "").replace(/\//g, "\\");
+  if (key.startsWith("\\\\?\\")) key = key.slice(4);
+  return key.toLowerCase();
+}
+
+function scanKeyForFolder(path: string): string {
+  return folderPathKey(path) || path;
+}
+
+function isTrackInFolder(filePath: string, folder: string): boolean {
+  const fileKey = folderPathKey(filePath);
+  const folderKey = folderPathKey(folder);
+  return fileKey === folderKey || fileKey.startsWith(`${folderKey}\\`) || fileKey.startsWith(`${folderKey}/`);
+}
+
 function AppInner() {
   const [currentView, setCurrentView] = useState<View>("now");
   const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
@@ -43,7 +59,7 @@ function AppInner() {
   const [showEq, setShowEq] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [tauriReady, setTauriReady] = useState(isTauri());
-  const [watchedFolder, setWatchedFolder] = useState<string | null>(null);
+  const [watchedFolders, setWatchedFolders] = useState<string[]>([]);
   const [scanProgress, setScanProgress] = useState<{ scanned: number; total: number | null } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [editTrack, setEditTrack] = useState<Track | null>(null);
@@ -64,6 +80,7 @@ function AppInner() {
     playNext,
     playPrev,
     currentTime,
+    stop,
     selectedDevice,
     setSelectedDevice,
   } = usePlayer();
@@ -141,6 +158,18 @@ function AppInner() {
     }, 350);
   }, [loadTracks]);
 
+  const activeScanFoldersRef = useRef<Set<string>>(new Set());
+  const markScanStarted = useCallback((folder: string) => {
+    activeScanFoldersRef.current.add(scanKeyForFolder(folder));
+    setScanning(true);
+  }, []);
+  const markScanFinished = useCallback((folder: string, fallback: string) => {
+    activeScanFoldersRef.current.delete(scanKeyForFolder(folder || fallback));
+    const stillScanning = activeScanFoldersRef.current.size > 0;
+    setScanning(stillScanning);
+    return stillScanning;
+  }, []);
+
   useEffect(
     () => () => {
       if (loadTimerRef.current) clearTimeout(loadTimerRef.current);
@@ -152,11 +181,9 @@ function AppInner() {
     if (!tauriReady) return;
     loadTracks();
     if (isTauri()) {
-      invoke<string | null>("get_watched_folder")
-        .then((folder) => {
-          if (folder) setWatchedFolder(folder);
-        })
-        .catch((err) => console.error("failed to read watched folder", err));
+      invoke<string[]>("get_watched_folders")
+        .then((folders) => setWatchedFolders(folders))
+        .catch((err) => console.error("failed to read watched folders", err));
       invoke<AudioDevice[]>("list_devices")
         .then((d) => setDevices(d))
         .catch(() => {});
@@ -199,7 +226,7 @@ function AppInner() {
     const setup = async () => {
       try {
         const fn = await listen<WatcherPayload>("watcher-event", (event) => {
-          const { title, count, total, kind } = event.payload;
+          const { title, artist, count, total, kind } = event.payload;
 
           // Route on the backend's kind flag. The title-regex fallback stays
           // for older backends; note a track literally named e.g. "Scanner"
@@ -209,11 +236,10 @@ function AppInner() {
 
           // Scan lifecycle events stream progress from the backend scanner.
           if (isScan) {
-            setScanning(true);
-            setScanProgress({ scanned: count, total: total ?? null });
+            const scanKey = scanKeyForFolder(artist || title);
             if (/complete|failed/i.test(title)) {
-              setScanning(false);
-              setScanProgress(null);
+              const stillScanning = markScanFinished(scanKey, title);
+              if (!stillScanning) setScanProgress(null);
               if (loadTimerRef.current) {
                 clearTimeout(loadTimerRef.current);
                 loadTimerRef.current = null;
@@ -222,11 +248,12 @@ function AppInner() {
               if (/failed/i.test(title)) {
                 pushToast("Scan failed", "Make sure the music folder is still accessible.");
               }
-            } else if (count > 0) {
-              // Keep the library view filling in while the scan runs — the
-              // backend only locks the DB briefly per batch now, so these
-              // reads return immediately instead of freezing the app.
-              scheduleIncrementalLoad();
+            } else {
+              markScanStarted(scanKey);
+              setScanProgress({ scanned: count, total: total ?? null });
+              if (count > 0) {
+                scheduleIncrementalLoad();
+              }
             }
             return;
           }
@@ -250,7 +277,7 @@ function AppInner() {
       disposed = true;
       unlisten?.();
     };
-  }, [loadTracks, scheduleIncrementalLoad, pushToast]);
+  }, [loadTracks, scheduleIncrementalLoad, pushToast, markScanStarted, markScanFinished]);
 
   // Opening a song from anywhere on the PC (file association) jumps straight
   // into fullscreen playback — the file itself stays out of the library.
@@ -280,26 +307,59 @@ function AppInner() {
   const handleAddFolder = useCallback(async () => {
     const selected = await open({ directory: true, multiple: false });
     if (!selected) return;
-    setScanning(true);
+    const selectedKey = folderPathKey(selected);
+    if (watchedFolders.some((folder) => folderPathKey(folder) === selectedKey)) return;
+
+    markScanStarted(selected);
     try {
-      await invoke("set_watched_folder", { path: selected });
-      setWatchedFolder(selected);
+      const folders = await invoke<string[]>("add_watched_folder", { path: selected });
+      setWatchedFolders(folders);
+      if (folders.length === watchedFolders.length || !folders.some((folder) => folderPathKey(folder) === selectedKey)) {
+        markScanFinished(selected, selected);
+      }
+      void loadTracks();
     } catch (err) {
       console.error("Scan failed:", err);
-      setScanning(false);
+      markScanFinished(selected, selected);
     }
-  }, []);
+  }, [watchedFolders, markScanStarted, markScanFinished, loadTracks]);
+
+  const handleRemoveFolder = useCallback(async (path: string) => {
+    try {
+      const folders = await invoke<string[]>("remove_watched_folder", { path });
+      setWatchedFolders(folders);
+      const removed = !folders.some((folder) => folderPathKey(folder) === folderPathKey(path));
+      if (removed) {
+        activeScanFoldersRef.current.delete(scanKeyForFolder(path));
+        setScanning(activeScanFoldersRef.current.size > 0);
+        if (currentTrack && isTrackInFolder(currentTrack.file_path, path)) {
+          await stop();
+        }
+      }
+      void loadTracks();
+    } catch (err) {
+      console.error("Remove folder failed:", err);
+    }
+  }, [currentTrack, loadTracks, stop]);
 
   const handleRescan = useCallback(async () => {
-    if (!watchedFolder || scanning) return;
-    try {
-      await invoke("rescan_folder", { path: watchedFolder });
-    } catch (err) {
-      console.error("Rescan failed:", err);
+    if (watchedFolders.length === 0 || scanning) return;
+    let started = 0;
+    for (const folder of watchedFolders) {
+      markScanStarted(folder);
+      try {
+        await invoke("rescan_folder", { path: folder });
+        started += 1;
+      } catch (err) {
+        console.error("Rescan failed:", err);
+        markScanFinished(folder, folder);
+      }
+    }
+    if (started === 0) {
       setScanning(false);
       setScanProgress(null);
     }
-  }, [watchedFolder, scanning]);
+  }, [watchedFolders, scanning, markScanStarted, markScanFinished]);
 
   useEffect(() => {
     if (!scanning) return;
@@ -387,6 +447,11 @@ function AppInner() {
     setEditTrack(null);
   }, [patchTrack, loadTracks, pushToast]);
 
+  const handleWatchedFoldersChange = useCallback((folders: string[]) => {
+    setWatchedFolders(folders);
+    void loadTracks();
+  }, [loadTracks]);
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-bg">
       <Sidebar
@@ -396,7 +461,7 @@ function AppInner() {
         onNavClick={handleNav}
         scanning={scanning}
         scanProgress={scanProgress}
-        hasFolder={!!watchedFolder}
+        hasFolder={watchedFolders.length > 0}
         onOpenSearch={() => setShowSearch(true)}
         onToggleEq={() => setShowEq((v) => !v)}
         onOpenSettings={() => setShowSettings(true)}
@@ -421,7 +486,7 @@ function AppInner() {
                   topPlayed={topPlayed}
                   playTrack={playTrack}
                   onExpandTrack={handleExpandTrack}
-                  watchedFolder={watchedFolder}
+                  watchedFolders={watchedFolders}
                   onSelectFolder={handleAddFolder}
                   scanning={scanning}
                   scanProgress={scanProgress}
@@ -488,11 +553,13 @@ function AppInner() {
       <SettingsModal
         open={showSettings}
         onClose={() => setShowSettings(false)}
-        watchedFolder={watchedFolder}
+        watchedFolders={watchedFolders}
         scanning={scanning}
         scanProgress={scanProgress}
         onSelectFolder={handleAddFolder}
+        onRemoveFolder={handleRemoveFolder}
         onRescan={handleRescan}
+        onWatchedFoldersChange={handleWatchedFoldersChange}
       />
       <PlayerBar onExpandCurrentTrack={() => setShowFullNow(true)} />
       {showSearch && (

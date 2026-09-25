@@ -55,21 +55,25 @@ export interface ScanProgress {
 interface Props {
   open: boolean;
   onClose: () => void;
-  watchedFolder: string | null;
+  watchedFolders: string[];
   scanning: boolean;
   scanProgress: ScanProgress | null;
   onSelectFolder: () => void;
+  onRemoveFolder: (path: string) => void;
   onRescan: () => void;
+  onWatchedFoldersChange: (folders: string[]) => void;
 }
 
 export function SettingsModal({
   open,
   onClose,
-  watchedFolder,
+  watchedFolders,
   scanning,
   scanProgress,
   onSelectFolder,
+  onRemoveFolder,
   onRescan,
+  onWatchedFoldersChange,
 }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [backupStatus, setBackupStatus] = useState<{
@@ -121,8 +125,8 @@ export function SettingsModal({
         // backend unavailable — leave the key out
       }
       try {
-        const watched = await invoke<string | null>("get_watched_folder");
-        if (watched) settings.watched_folder = watched;
+        const watched = await invoke<string[]>("get_watched_folders");
+        if (watched.length > 0) settings.watched_folders = watched;
       } catch {
         // backend unavailable — leave the key out
       }
@@ -179,6 +183,7 @@ export function SettingsModal({
         throw new Error("Settings file contains no settings.");
       }
       const settings = blob.settings as Record<string, unknown>;
+      const hasWatchedFolders = Object.prototype.hasOwnProperty.call(settings, "watched_folders");
 
       const skipped: string[] = [];
       for (const [key, value] of Object.entries(settings)) {
@@ -190,9 +195,21 @@ export function SettingsModal({
             await invoke<boolean>("set_notify_track", { enabled: toBooleanValue(value) });
           } else if (key === "autostart") {
             await invoke<boolean>("set_autostart", { enabled: toBooleanValue(value) });
+          } else if (key === "watched_folders") {
+            if (!Array.isArray(value)) throw new Error("watched_folders must be an array");
+            const folders = value.filter(
+              (folder): folder is string => typeof folder === "string" && folder !== ""
+            );
+            if (folders.length !== value.length) {
+              throw new Error("watched_folders contains an invalid path");
+            }
+            const next = await invoke<string[]>("set_watched_folders", { folders });
+            onWatchedFoldersChange(next);
           } else if (key === "watched_folder") {
+            if (hasWatchedFolders) continue;
             if (typeof value === "string" && value !== "") {
               await invoke("set_watched_folder", { path: value });
+              onWatchedFoldersChange(await invoke<string[]>("get_watched_folders"));
             }
           } else {
             // Restore raw strings verbatim (JSON-encoded values included); they
@@ -264,16 +281,37 @@ export function SettingsModal({
               </div>
 
               <div className="mb-3">
-                <div className="text-[13px] font-semibold text-text mb-1.5">Music folder</div>
-                <div
-                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-bg-raised text-[12.5px] text-text-secondary truncate"
-                  title={watchedFolder ?? undefined}
-                >
-                  {watchedFolder ?? "No folder selected yet"}
+                <div className="text-[13px] font-semibold text-text mb-1.5">Music folders</div>
+                <div className="space-y-2">
+                  {watchedFolders.length === 0 ? (
+                    <div className="w-full px-3 py-2.5 rounded-lg border border-border bg-bg-raised text-[12.5px] text-text-secondary">
+                      No folders selected yet
+                    </div>
+                  ) : (
+                    watchedFolders.map((folder) => (
+                      <div
+                        key={folder}
+                        className="flex items-center gap-2 w-full px-3 py-2.5 rounded-lg border border-border bg-bg-raised text-[12.5px] text-text-secondary"
+                      >
+                        <FolderOpen size={14} className="shrink-0 text-text-muted" />
+                        <div className="min-w-0 flex-1 truncate" title={folder}>
+                          {folder}
+                        </div>
+                        <button
+                          disabled={scanning}
+                          className="shrink-0 text-text-muted hover:text-danger transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                          onClick={() => onRemoveFolder(folder)}
+                          aria-label={`Remove ${folder}`}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    ))
+                  )}
                 </div>
                 <div className="text-[11px] text-text-muted mt-1.5">
-                  Vynlore plays the supported audio files (FLAC, WAV, AIFF, MP3, M4A, OGG) found in this
-                  folder and watches it for changes.
+                  Vynlore plays supported audio files (FLAC, WAV, AIFF, MP3, M4A, OGG) found in these
+                  folders and watches them for changes.
                 </div>
               </div>
 
@@ -284,10 +322,10 @@ export function SettingsModal({
                   onClick={onSelectFolder}
                 >
                   <FolderOpen size={14} />
-                  Change folder…
+                  Add folder…
                 </button>
                 <button
-                  disabled={!watchedFolder || scanning}
+                  disabled={watchedFolders.length === 0 || scanning}
                   className="flex items-center gap-2 px-4 py-2 rounded-lg border border-border text-[13px] font-medium text-text-secondary cursor-pointer hover:text-text hover:bg-bg-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   onClick={onRescan}
                 >
@@ -688,8 +726,8 @@ export function SettingsModal({
 
               <div className="mt-5 pt-4 border-t border-border">
                 <div className="text-[11px] text-text-muted">
-                  Library and cached artwork live in your system app-data folder. Switching the music
-                  folder replaces the library with the new folder's audio.
+                  Library and cached artwork live in your system app-data folder. Removing a music
+                  folder removes its tracks from the library.
                 </div>
               </div>
             </div>

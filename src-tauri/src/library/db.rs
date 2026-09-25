@@ -26,7 +26,11 @@ pub const UPSERT_TRACK_SQL: &str = "INSERT INTO tracks (
         track_peak=COALESCE(excluded.track_peak, tracks.track_peak),
         bitrate=COALESCE(excluded.bitrate, tracks.bitrate),
         mtime=excluded.mtime,
-        size=excluded.size";
+        size=excluded.size,
+        watched_folder=CASE
+          WHEN excluded.watched_folder != '' THEN excluded.watched_folder
+          ELSE tracks.watched_folder
+        END";
 
 const SCHEMA_VERSION: i64 = 6;
 
@@ -350,18 +354,95 @@ impl LibraryDb {
     Ok(removed)
   }
 
-  fn remove_tracks_in_folder(&self, folder: &str) -> Result<usize> {
-    self.conn.execute(
-      "DELETE FROM playlist_tracks WHERE track_id IN (SELECT id FROM tracks WHERE watched_folder = ?1)",
-      [folder],
-    )?;
-    self.conn.execute("DELETE FROM tracks WHERE watched_folder = ?1", [folder])
+  pub fn remove_tracks_not_in_folders(&self, folders: &[String]) -> Result<usize> {
+    let keys: Vec<String> = folders.iter().map(|folder| Self::normalize_folder_key(folder)).collect();
+    let stored_folders: Vec<String> = {
+      let mut stmt = self.conn.prepare(
+        "SELECT DISTINCT watched_folder FROM tracks WHERE watched_folder IS NOT NULL AND watched_folder != ''",
+      )?;
+      let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+      let mut out = Vec::new();
+      for r in rows {
+        out.push(r?);
+      }
+      out
+    };
+    let mut removed = 0;
+    for folder in stored_folders {
+      if folder.is_empty() {
+        continue;
+      }
+      if !keys.iter().any(|key| key == &Self::normalize_folder_key(&folder)) {
+        removed += self.remove_tracks_in_folder(&folder)?;
+      }
+    }
+    Ok(removed)
+  }
+
+  pub fn prune_missing_files_in_folder(&self, folder: &str) -> Result<usize> {
+    let root = Path::new(folder);
+    if !root.is_dir() {
+      return Ok(0);
+    }
+    let target = Self::normalize_folder_key(folder);
+    let paths: Vec<String> = {
+      let mut stmt = self.conn.prepare(
+        "SELECT watched_folder, file_path FROM tracks WHERE watched_folder IS NOT NULL AND watched_folder != ''",
+      )?;
+      let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+      })?;
+      rows.filter_map(|r| r.ok())
+        .filter(|(watched_folder, _)| Self::normalize_folder_key(watched_folder) == target)
+        .map(|(_, file_path)| file_path)
+        .collect()
+    };
+    let mut removed = 0;
+    for path in &paths {
+      if !root.is_dir() {
+        break;
+      }
+      if let Err(e) = std::fs::metadata(path) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+          self.remove_track_by_path(path)?;
+          removed += 1;
+        }
+      }
+    }
+    Ok(removed)
+  }
+
+  pub fn remove_tracks_in_folder(&self, folder: &str) -> Result<usize> {
+    let target = Self::normalize_folder_key(folder);
+    let stored_folders: Vec<String> = {
+      let mut stmt = self.conn.prepare(
+        "SELECT DISTINCT watched_folder FROM tracks WHERE watched_folder IS NOT NULL AND watched_folder != ''",
+      )?;
+      let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+      let mut out = Vec::new();
+      for row in rows {
+        out.push(row?);
+      }
+      out
+    };
+    let mut removed = 0;
+    for stored_folder in stored_folders {
+      if Self::normalize_folder_key(&stored_folder) != target {
+        continue;
+      }
+      self.conn.execute(
+        "DELETE FROM playlist_tracks WHERE track_id IN (SELECT id FROM tracks WHERE watched_folder = ?1)",
+        [stored_folder.as_str()],
+      )?;
+      removed += self.conn.execute("DELETE FROM tracks WHERE watched_folder = ?1", [stored_folder.as_str()])?;
+    }
+    Ok(removed)
   }
 
   fn normalize_folder_key(f: &str) -> String {
-    let s = f.trim().trim_end_matches(['/', '\\']);
+    let s = f.trim().trim_end_matches(&['/', '\\'][..]);
     let s = s.strip_prefix(r"\\?\").unwrap_or(s);
-    s.to_lowercase()
+    s.replace('/', "\\").to_lowercase()
   }
 
   pub fn create_playlist(&self, name: &str) -> Result<i64, String> {
