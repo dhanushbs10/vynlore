@@ -2,7 +2,7 @@
   "name": "vynlore-ui",
   "private": true,
   "version": "1.2.0",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -145,7 +145,7 @@ If you cannot test audio hardware, say so in the PR. Code review can still merge
 
 ## License
 
-Vynlore is MIT licensed. By submitting a contribution, you agree that it is your own work and that it may be distributed under the MIT license. There is no CLA and no copyright assignment.
+Vynlore is GPL-3.0-or-later licensed. By submitting a contribution, you agree that it is your own work and that it may be distributed under the GPL-3.0-or-later license. There is no CLA and no copyright assignment.
 
 ## Questions
 

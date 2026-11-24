@@ -17,7 +17,7 @@
     <img src="https://img.shields.io/badge/Tauri_v2-FFC131?logo=tauri&logoColor=black" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB" alt="React" />
-    <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license" />
+    <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later license" />
     <img src="https://github.com/dhanushbs10/vynlore/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </p>
 </div>
@@ -195,7 +195,7 @@ Contributions are welcome, especially from people who care about audio correctne
 - Pick something from the [roadmap](docs/ROADMAP.md) or look for a `good first issue`.
 - Join the conversation in [Discussions](https://github.com/dhanushbs10/vynlore/discussions).
 
-There is **no CLA**. Contributions are accepted under the MIT license.
+There is **no CLA**. Contributions are accepted under the GPL-3.0-or-later license.
 
 ## Changelog
 
@@ -203,6 +203,6 @@ See [CHANGELOG.md](CHANGELOG.md). Currently at **v1.2.0**.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) for the full text.
+GPL-3.0-or-later. See [LICENSE](LICENSE) for the full text.
 
 Vynlore bundles third-party libraries with their own licenses (for example, Symphonia is MPL-2.0 and CPAL is Apache-2.0). Keep their notices when redistributing; a generated third-party notice file is on the release checklist.

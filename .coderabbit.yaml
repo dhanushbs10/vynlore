@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+early_access: false
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "src-tauri/src/audio/**"
+      instructions: "Review carefully for realtime audio safety: no unbounded allocations, no slow file I/O or panics inside audio callback threads."
+    - path: "src-tauri/src/library/**"
+      instructions: "Ensure SQLite transactions and file watcher operations handle missing files, unplugged drives, and locked files safely."
+  path_filters:
+    - "!src-tauri/gen/**"
+    - "!src-tauri/target/**"
+    - "!dist/**"
+    - "!node_modules/**"
+    - "!package-lock.json"
+    - "!src-tauri/Cargo.lock"
+    - "!*.db*"
+    - "!*.pdb"
+chat:
+  auto_reply: true
